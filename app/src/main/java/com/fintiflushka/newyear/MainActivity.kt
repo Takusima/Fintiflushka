@@ -310,7 +310,7 @@ class MainActivity : Activity() {
         // RTC_WAKEUP is retained for the alarm trigger; the service uses elapsed realtime
         // for the actual MediaPlayer start after it has loaded the local audio file.
         alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
-        showCountdownNotification(midnight.timeInMillis)
+        showCountdownNotification(midnightAtElapsed)
 
         val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss z", Locale.getDefault())
         statusText.text = "Установлено. Подготовка: " + formatter.format(prepareAt) +
@@ -319,7 +319,7 @@ class MainActivity : Activity() {
         Toast.makeText(this, "Таймер установлен", Toast.LENGTH_LONG).show()
     }
 
-    private fun showCountdownNotification(midnightMillis: Long) {
+    private fun showCountdownNotification(midnightElapsedMillis: Long) {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
@@ -349,7 +349,7 @@ class MainActivity : Activity() {
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("До новогоднего момента")
             .setContentText("The World Looks Red · точка 03:30")
-            .setWhen(midnightMillis)
+            .setWhen(midnightElapsedMillis)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .setShowWhen(true)
