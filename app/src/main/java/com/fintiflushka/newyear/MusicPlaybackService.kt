@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 
 class MusicPlaybackService : Service() {
@@ -36,12 +37,12 @@ class MusicPlaybackService : Service() {
             return START_NOT_STICKY
         }
 
-        val playAtMillis = intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
-        startPlayback(uri, playAtMillis)
+        val playAtElapsedMillis = intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
+        startPlayback(uri, playAtElapsedMillis)
         return START_NOT_STICKY
     }
 
-    private fun startPlayback(uri: Uri, playAtMillis: Long) {
+    private fun startPlayback(uri: Uri, playAtElapsedMillis: Long) {
         releasePlayer()
         try {
             val powerManager = getSystemService(PowerManager::class.java)
@@ -57,7 +58,7 @@ class MusicPlaybackService : Service() {
                 )
                 setDataSource(this@MusicPlaybackService, uri)
                 setOnPreparedListener { mediaPlayer ->
-                    val delay = (playAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+                    val delay = (playAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     handler.postDelayed({
                         if (player === mediaPlayer) mediaPlayer.start()
                     }, delay)
