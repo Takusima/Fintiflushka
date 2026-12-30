@@ -37,8 +37,14 @@ class MusicPlaybackService : Service() {
             return START_NOT_STICKY
         }
 
-        val playAtElapsedMillis = intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
-        val midnightAtElapsedMillis = intent.getLongExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, 0L)
+        val isTest = intent.action == ACTION_TEST
+        val playAtElapsedMillis = if (isTest) {
+            SystemClock.elapsedRealtime()
+        } else {
+            intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
+        }
+        val midnightAtElapsedMillis = if (isTest) 0L else
+            intent.getLongExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, 0L)
         startPlayback(uri, playAtElapsedMillis, midnightAtElapsedMillis)
         return START_NOT_STICKY
     }
@@ -65,16 +71,30 @@ class MusicPlaybackService : Service() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                setDataSource(this@MusicPlaybackService, uri)
+                if (uri.scheme == "file") {
+                    setDataSource(uri.path ?: throw IllegalArgumentException("Пустой путь к аудиофайлу"))
+                } else {
+                    setDataSource(this@MusicPlaybackService, uri)
+                }
                 setOnPreparedListener { mediaPlayer ->
                     val delay = (playAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     handler.postDelayed({
-                        if (player === mediaPlayer) mediaPlayer.start()
+                        if (player === mediaPlayer) {
+                            try {
+                                mediaPlayer.start()
+                                getSystemService(NotificationManager::class.java)
+                                    .notify(NOTIFICATION_ID, buildNotification("Воспроизведение началось"))
+                            } catch (error: Exception) {
+                                showPlaybackError("Ошибка старта: " + (error.message ?: error.javaClass.simpleName))
+                                finishPlayback()
+                            }
+                        }
                     }, delay)
                 }
                 setOnCompletionListener { finishPlayback() }
                 setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "Playback error: $what / $extra")
+                    showPlaybackError("MediaPlayer: $what / $extra")
                     finishPlayback()
                     true
                 }
@@ -82,6 +102,7 @@ class MusicPlaybackService : Service() {
             }
         } catch (error: Exception) {
             Log.e(TAG, "Unable to play selected audio", error)
+            showPlaybackError(error.message ?: error.javaClass.simpleName)
             finishPlayback()
         }
     }
@@ -99,7 +120,25 @@ class MusicPlaybackService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun showPlaybackError(message: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                ERROR_CHANNEL_ID,
+                "Ошибки воспроизведения",
+                NotificationManager.IMPORTANCE_DEFAULT
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        val notification = Notification.Builder(this, ERROR_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("Fintiflushka: не удалось воспроизвести аудио")
+            .setContentText(message.take(120))
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(ERROR_NOTIFICATION_ID, notification)
+    }
+
+    private fun buildNotification(status: String = "Heaven Pierce Her · подготовка аудио"): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             1,
@@ -116,7 +155,7 @@ class MusicPlaybackService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("The World Looks Red")
-            .setContentText("Heaven Pierce Her · воспроизведение")
+            .setContentText(status)
             .setContentIntent(openApp)
             .setOngoing(true)
             .addAction(android.R.drawable.ic_media_pause, "Остановить", stopService)
@@ -154,12 +193,15 @@ class MusicPlaybackService : Service() {
     companion object {
         const val ACTION_PLAY = "com.fintiflushka.newyear.PLAY"
         const val ACTION_STOP = "com.fintiflushka.newyear.STOP"
+        const val ACTION_TEST = "com.fintiflushka.newyear.TEST_PLAYBACK"
         private const val EXTRA_TRACK_URI = "track_uri"
         private const val EXTRA_PLAY_AT_MILLIS = "play_at_millis"
         private const val EXTRA_MIDNIGHT_ELAPSED_MILLIS = "midnight_elapsed_millis"
         private const val CHANNEL_ID = "new_year_music"
         private const val NOTIFICATION_ID = 333
         private const val COUNTDOWN_NOTIFICATION_ID = 334
+        private const val ERROR_CHANNEL_ID = "audio_playback_errors"
+        private const val ERROR_NOTIFICATION_ID = 335
         private const val TAG = "FintiflushkaPlayer"
     }
 }
