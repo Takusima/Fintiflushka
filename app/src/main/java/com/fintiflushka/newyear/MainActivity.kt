@@ -10,6 +10,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
@@ -187,16 +188,22 @@ class MainActivity : Activity() {
             set(Calendar.MILLISECOND, 0)
         }
         val playAt = midnight.timeInMillis - TRACK_CUE_MILLIS
-        val prepareAt = playAt - PREPARE_LEAD_MILLIS
-        if (playAt <= System.currentTimeMillis()) {
+        val nowWall = System.currentTimeMillis()
+        if (playAt <= nowWall) {
             statusText.text = "Время запуска 31.12.2026 уже прошло на этом устройстве."
             return
         }
 
+        // Convert the target wall-clock instant once, then use the monotonic clock.
+        // Later time-zone or network time corrections won't move this scheduled playback.
+        val playAtElapsed = SystemClock.elapsedRealtime() + (playAt - nowWall)
+        val prepareAtElapsed = playAtElapsed - PREPARE_LEAD_MILLIS
+        val prepareAt = playAt - PREPARE_LEAD_MILLIS
+
         val alarmIntent = Intent(this, MusicAlarmReceiver::class.java).apply {
             action = ACTION_PLAY_AT_MIDNIGHT_CUE
             putExtra(EXTRA_TRACK_URI, uri.toString())
-            putExtra(EXTRA_PLAY_AT_MILLIS, playAt)
+            putExtra(EXTRA_PLAY_AT_MILLIS, playAtElapsed)
         }
         val pending = PendingIntent.getBroadcast(
             this,
@@ -204,7 +211,7 @@ class MainActivity : Activity() {
             alarmIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, prepareAtElapsed, pending)
 
         val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss z", Locale.getDefault())
         statusText.text = "Установлено. Подготовка: " + formatter.format(prepareAt) +
@@ -245,7 +252,7 @@ class MainActivity : Activity() {
         private const val KEY_TRACK_URI = "selected_track_uri"
         private const val ALARM_REQUEST_CODE = 2027
         private const val TRACK_CUE_MILLIS = 213_000L
-        private const val PREPARE_LEAD_MILLIS = 10_000L
+        private const val PREPARE_LEAD_MILLIS = 30_000L
         private const val ACTION_PLAY_AT_MIDNIGHT_CUE = "com.fintiflushka.newyear.PLAY_TRACK"
         private const val EXTRA_TRACK_URI = "track_uri"
         private const val EXTRA_PLAY_AT_MILLIS = "play_at_millis"
