@@ -11,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -20,12 +21,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : Activity() {
     private var selectedUri: Uri? = null
+    private var selectedTrackName: String? = null
     private lateinit var trackText: TextView
     private lateinit var statusText: TextView
 
@@ -35,6 +39,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(16, 13, 22)
 
         selectedUri = getPreferences(MODE_PRIVATE).getString(KEY_TRACK_URI, null)?.let(Uri::parse)
+        selectedTrackName = getPreferences(MODE_PRIVATE).getString(KEY_TRACK_NAME, null)
         buildScreen()
         updateTrackLabel()
         requestNotificationPermission()
@@ -74,6 +79,7 @@ class MainActivity : Activity() {
         }
         trackCard.addView(trackText)
         trackCard.addView(actionButton("Выбрать аудиофайл", primary = false) { chooseTrack() })
+        trackCard.addView(actionButton("Проверить воспроизведение", primary = false) { testPlayback() }, blockParams(top = 8))
         content.addView(trackCard, blockParams(top = 14))
 
         content.addView(actionButton("Установить таймер", primary = true) { scheduleAlarm() }, blockParams(top = 18))
@@ -155,9 +161,74 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Не удалось сохранить доступ к файлу", Toast.LENGTH_LONG).show()
                 return
             }
-            selectedUri = uri
-            getPreferences(MODE_PRIVATE).edit().putString(KEY_TRACK_URI, uri.toString()).apply()
-            updateTrackLabel()
+            selectedTrackName = readTrackName(uri)
+            try {
+                val localFile = copyAudioToInternal(uri)
+                selectedUri = Uri.fromFile(localFile)
+                getPreferences(MODE_PRIVATE).edit()
+                    .putString(KEY_TRACK_URI, selectedUri.toString())
+                    .putString(KEY_TRACK_NAME, selectedTrackName)
+                    .apply()
+                updateTrackLabel()
+                statusText.text = "Файл скопирован во внутреннюю память приложения. Нажми «Проверить воспроизведение»."
+            } catch (error: Exception) {
+                statusText.text = "Не удалось прочитать файл: " + (error.message ?: error.javaClass.simpleName)
+                Toast.makeText(this, "Не удалось открыть аудиофайл", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun readTrackName(uri: Uri): String {
+        val fromProvider = contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+        return fromProvider ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Аудиофайл"
+    }
+
+    private fun copyAudioToInternal(uri: Uri): File {
+        val temporary = File(filesDir, "selected_track.tmp")
+        val destination = File(filesDir, "selected_track.audio")
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Поставщик файлов не открыл поток чтения")
+        input.use { source ->
+            FileOutputStream(temporary).use { target -> source.copyTo(target) }
+        }
+        if (!temporary.exists() || temporary.length() == 0L) {
+            temporary.delete()
+            throw IllegalStateException("Файл пустой или недоступен")
+        }
+        if (destination.exists() && !destination.delete()) {
+            temporary.delete()
+            throw IllegalStateException("Не удалось заменить предыдущий аудиофайл")
+        }
+        if (!temporary.renameTo(destination)) {
+            temporary.copyTo(destination, overwrite = true)
+            temporary.delete()
+        }
+        return destination
+    }
+
+    private fun ensureLocalTrack(): File? {
+        val uri = selectedUri ?: return null
+        if (uri.scheme == "file") {
+            return uri.path?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+        }
+        return try {
+            val file = copyAudioToInternal(uri)
+            selectedUri = Uri.fromFile(file)
+            getPreferences(MODE_PRIVATE).edit()
+                .putString(KEY_TRACK_URI, selectedUri.toString())
+                .apply()
+            file
+        } catch (error: Exception) {
+            statusText.text = "Нет доступа к аудио: " + (error.message ?: error.javaClass.simpleName)
+            null
         }
     }
 
@@ -166,16 +237,37 @@ class MainActivity : Activity() {
         trackText.text = if (uri == null) {
             "Аудиофайл ещё не выбран"
         } else {
-            uri.lastPathSegment?.substringAfterLast('/') ?: "Локальный аудиофайл"
+            selectedTrackName ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Локальный аудиофайл"
+        }
+    }
+
+    private fun testPlayback() {
+        val file = ensureLocalTrack()
+        if (file == null) {
+            Toast.makeText(this, "Сначала выбери доступный аудиофайл", Toast.LENGTH_LONG).show()
+            return
+        }
+        val testIntent = Intent(this, MusicPlaybackService::class.java).apply {
+            action = MusicPlaybackService.ACTION_TEST
+            putExtra(EXTRA_TRACK_URI, Uri.fromFile(file).toString())
+            putExtra(EXTRA_PLAY_AT_MILLIS, SystemClock.elapsedRealtime())
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(testIntent)
+            else startService(testIntent)
+            statusText.text = "Тест запущен. Проверь звук и уведомление Fintiflushka."
+        } catch (error: Exception) {
+            statusText.text = "Не удалось запустить плеер: " + (error.message ?: error.javaClass.simpleName)
         }
     }
 
     private fun scheduleAlarm() {
-        val uri = selectedUri
-        if (uri == null) {
-            Toast.makeText(this, "Сначала выбери аудиофайл", Toast.LENGTH_LONG).show()
+        val file = ensureLocalTrack()
+        if (file == null) {
+            Toast.makeText(this, "Сначала выбери доступный аудиофайл", Toast.LENGTH_LONG).show()
             return
         }
+        val uri = Uri.fromFile(file)
 
         val alarmManager = getSystemService(AlarmManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
@@ -302,6 +394,7 @@ class MainActivity : Activity() {
         private const val REQUEST_PICK_TRACK = 100
         private const val REQUEST_NOTIFICATIONS = 101
         private const val KEY_TRACK_URI = "selected_track_uri"
+        private const val KEY_TRACK_NAME = "selected_track_name"
         private const val ALARM_REQUEST_CODE = 2027
         private const val TRACK_CUE_MILLIS = 210_000L
         private const val PREPARE_LEAD_MILLIS = 30_000L
