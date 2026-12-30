@@ -2,6 +2,9 @@ package com.fintiflushka.newyear
 
 import android.app.Activity
 import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Color
@@ -61,7 +64,7 @@ class MainActivity : Activity() {
         eventCard.addView(text("01 января 2027 · 00:00:00", 21, 0xFFF4EFFB.toInt(), true).apply {
             setPadding(0, dp(9), 0, dp(5))
         })
-        eventCard.addView(text("Точка в треке: 03:33  •  Старт: 23:56:27", 13, 0xFFB8AFC4.toInt(), false))
+        eventCard.addView(text("Точка в треке: 03:30  •  Старт: 23:56:30", 13, 0xFFB8AFC4.toInt(), false))
         content.addView(eventCard, blockParams(top = 22))
 
         val trackCard = card()
@@ -194,16 +197,16 @@ class MainActivity : Activity() {
             return
         }
 
-        // Convert the target wall-clock instant once, then use the monotonic clock.
-        // Later time-zone or network time corrections won't move this scheduled playback.
-        val playAtElapsed = SystemClock.elapsedRealtime() + (playAt - nowWall)
-        val prepareAtElapsed = playAtElapsed - PREPARE_LEAD_MILLIS
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val playAtElapsed = nowElapsed + (playAt - nowWall)
+        val midnightAtElapsed = nowElapsed + (midnight.timeInMillis - nowWall)
         val prepareAt = playAt - PREPARE_LEAD_MILLIS
 
         val alarmIntent = Intent(this, MusicAlarmReceiver::class.java).apply {
             action = ACTION_PLAY_AT_MIDNIGHT_CUE
             putExtra(EXTRA_TRACK_URI, uri.toString())
             putExtra(EXTRA_PLAY_AT_MILLIS, playAtElapsed)
+            putExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, midnightAtElapsed)
         }
         val pending = PendingIntent.getBroadcast(
             this,
@@ -211,13 +214,61 @@ class MainActivity : Activity() {
             alarmIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, prepareAtElapsed, pending)
+
+        // RTC_WAKEUP is retained for the alarm trigger; the service uses elapsed realtime
+        // for the actual MediaPlayer start after it has loaded the local audio file.
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
+        showCountdownNotification(midnight.timeInMillis)
 
         val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss z", Locale.getDefault())
         statusText.text = "Установлено. Подготовка: " + formatter.format(prepareAt) +
             "\nСтарт музыки: " + formatter.format(playAt) +
-            "\nНа отметке 03:33 трека должно быть 00:00."
+            "\nОтсчёт до 00:00 отображается в уведомлении."
         Toast.makeText(this, "Таймер установлен", Toast.LENGTH_LONG).show()
+    }
+
+    private fun showCountdownNotification(midnightMillis: Long) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            statusText.text = "Таймер установлен, но для отображения обратного отсчёта разреши уведомления Fintiflushka."
+            return
+        }
+
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                COUNTDOWN_CHANNEL_ID,
+                "Обратный отсчёт до полуночи",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Показывает время до музыкального момента в полночь"
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        val openApp = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, COUNTDOWN_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("До новогоднего момента")
+            .setContentText("The World Looks Red · точка 03:30")
+            .setWhen(midnightMillis)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+            .setShowWhen(true)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setColor(0xFFB58CFF.toInt())
+            .build()
+
+        manager.notify(COUNTDOWN_NOTIFICATION_ID, notification)
     }
 
     private fun cancelAlarm() {
@@ -234,6 +285,7 @@ class MainActivity : Activity() {
             getSystemService(AlarmManager::class.java).cancel(pending)
             pending.cancel()
         }
+        getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
         statusText.text = "Таймер отменён"
         Toast.makeText(this, "Таймер отменён", Toast.LENGTH_SHORT).show()
     }
@@ -251,10 +303,13 @@ class MainActivity : Activity() {
         private const val REQUEST_NOTIFICATIONS = 101
         private const val KEY_TRACK_URI = "selected_track_uri"
         private const val ALARM_REQUEST_CODE = 2027
-        private const val TRACK_CUE_MILLIS = 213_000L
+        private const val TRACK_CUE_MILLIS = 210_000L
         private const val PREPARE_LEAD_MILLIS = 30_000L
         private const val ACTION_PLAY_AT_MIDNIGHT_CUE = "com.fintiflushka.newyear.PLAY_TRACK"
         private const val EXTRA_TRACK_URI = "track_uri"
         private const val EXTRA_PLAY_AT_MILLIS = "play_at_millis"
+        private const val EXTRA_MIDNIGHT_ELAPSED_MILLIS = "midnight_elapsed_millis"
+        private const val COUNTDOWN_CHANNEL_ID = "new_year_countdown"
+        private const val COUNTDOWN_NOTIFICATION_ID = 334
     }
 }
