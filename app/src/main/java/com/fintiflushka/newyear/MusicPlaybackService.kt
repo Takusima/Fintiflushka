@@ -38,17 +38,26 @@ class MusicPlaybackService : Service() {
         }
 
         val playAtElapsedMillis = intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
-        startPlayback(uri, playAtElapsedMillis)
+        val midnightAtElapsedMillis = intent.getLongExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, 0L)
+        startPlayback(uri, playAtElapsedMillis, midnightAtElapsedMillis)
         return START_NOT_STICKY
     }
 
-    private fun startPlayback(uri: Uri, playAtElapsedMillis: Long) {
+    private fun startPlayback(uri: Uri, playAtElapsedMillis: Long, midnightAtElapsedMillis: Long) {
         releasePlayer()
         try {
             val powerManager = getSystemService(PowerManager::class.java)
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Fintiflushka:PreloadAndPlay").apply {
                 acquire(10 * 60 * 1000L)
             }
+
+            if (midnightAtElapsedMillis > 0L) {
+                val clearCountdownDelay = (midnightAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                handler.postDelayed({
+                    getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
+                }, clearCountdownDelay)
+            }
+
             player = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -116,6 +125,7 @@ class MusicPlaybackService : Service() {
 
     private fun finishPlayback() {
         releasePlayer()
+        getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -146,8 +156,10 @@ class MusicPlaybackService : Service() {
         const val ACTION_STOP = "com.fintiflushka.newyear.STOP"
         private const val EXTRA_TRACK_URI = "track_uri"
         private const val EXTRA_PLAY_AT_MILLIS = "play_at_millis"
+        private const val EXTRA_MIDNIGHT_ELAPSED_MILLIS = "midnight_elapsed_millis"
         private const val CHANNEL_ID = "new_year_music"
         private const val NOTIFICATION_ID = 333
+        private const val COUNTDOWN_NOTIFICATION_ID = 334
         private const val TAG = "FintiflushkaPlayer"
     }
 }
