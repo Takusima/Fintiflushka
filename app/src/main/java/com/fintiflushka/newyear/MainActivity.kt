@@ -155,6 +155,7 @@ class MainActivity : Activity() {
         trackCard.addView(cueInput, blockParams(top = 8))
         trackCard.addView(actionButton("Применить точку", primary = false) { applyCueInput() }, blockParams(top = 8))
         trackCard.addView(actionButton("Проверить воспроизведение", primary = false) { testPlayback() }, blockParams(top = 8))
+        trackCard.addView(actionButton("Проверить таймер через 10 секунд", primary = false) { testScheduledPlayback() }, blockParams(top = 8))
         content.addView(trackCard, blockParams(top = 14))
 
         content.addView(actionButton("Установить таймер", primary = true) { scheduleAlarm() }, blockParams(top = 18))
@@ -530,6 +531,48 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun testScheduledPlayback() {
+        val file = ensureLocalTrack()
+        if (file == null) {
+            Toast.makeText(this, "Сначала выбери аудиофайл", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val alarmManager = getSystemService(AlarmManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            statusText.text = "Для проверки таймера разреши точные будильники Android."
+            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                data = Uri.parse("package:$packageName")
+            })
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val serviceIntent = Intent(this, MusicPlaybackService::class.java).apply {
+            action = MusicPlaybackService.ACTION_PLAY
+            data = Uri.parse(TEST_PENDING_INTENT_URI)
+            putExtra(EXTRA_TRACK_URI, Uri.fromFile(file).toString())
+            putExtra(EXTRA_PLAY_AT_MILLIS, now + TEST_PLAY_DELAY_MILLIS)
+            putExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, 0L)
+        }
+        val pending = PendingIntent.getForegroundService(
+            this,
+            TEST_ALARM_REQUEST_CODE,
+            serviceIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        try {
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                now + TEST_PREPARE_DELAY_MILLIS,
+                pending
+            )
+            statusText.text = "Проверка таймера поставлена. Подготовка начнётся сейчас, звук должен стартовать примерно через 10 секунд."
+        } catch (error: SecurityException) {
+            statusText.text = "Android отклонил проверку таймера: " + (error.message ?: "нет разрешения")
+        }
+    }
+
     private fun scheduleAlarm() {
         val file = ensureLocalTrack()
         if (file == null) {
@@ -696,6 +739,10 @@ class MainActivity : Activity() {
         private const val KEY_TARGET_MINUTE = "target_minute"
         private const val KEY_TARGET_SECOND = "target_second"
         private const val ALARM_REQUEST_CODE = 2027
+        private const val TEST_ALARM_REQUEST_CODE = 2028
+        private const val TEST_PLAY_DELAY_MILLIS = 10_000L
+        private const val TEST_PREPARE_DELAY_MILLIS = 500L
+        private const val TEST_PENDING_INTENT_URI = "fintiflushka://scheduled-test"
         private const val DEFAULT_CUE_MILLIS = 210_000L
         private const val PREPARE_LEAD_MILLIS = 30_000L
         private const val EXTRA_TRACK_URI = "track_uri"
