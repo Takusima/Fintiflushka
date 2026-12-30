@@ -512,6 +512,7 @@ class MainActivity : Activity() {
         val playAtElapsed = nowElapsed + (playAt - nowWall)
         val targetAtElapsed = nowElapsed + (targetAt - nowWall)
         val prepareAt = (playAt - PREPARE_LEAD_MILLIS).coerceAtLeast(nowWall + 500L)
+        val prepareAtElapsed = nowElapsed + (prepareAt - nowWall)
 
         val serviceIntent = Intent(this, MusicPlaybackService::class.java).apply {
             action = MusicPlaybackService.ACTION_PLAY
@@ -528,7 +529,11 @@ class MainActivity : Activity() {
         )
 
         try {
-            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
+            alarmManager.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                prepareAtElapsed,
+                pending
+            )
             showCountdownNotification(targetAt)
             val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss", Locale.getDefault())
             statusText.text = "Таймер установлен.\nПодготовка плеера: " + formatter.format(java.util.Date(prepareAt)) +
