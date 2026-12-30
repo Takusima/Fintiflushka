@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import java.io.FileInputStream
 
 class MusicPlaybackService : Service() {
     private var player: MediaPlayer? = null
@@ -29,10 +30,11 @@ class MusicPlaybackService : Service() {
         }
 
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForeground(NOTIFICATION_ID, buildNotification("Запускаю аудиофайл"))
 
         val uri = intent?.getStringExtra(EXTRA_TRACK_URI)?.let(Uri::parse)
         if (uri == null) {
+            showPlaybackError("В таймере не найден путь к аудиофайлу")
             finishPlayback()
             return START_NOT_STICKY
         }
@@ -43,13 +45,14 @@ class MusicPlaybackService : Service() {
         } else {
             intent.getLongExtra(EXTRA_PLAY_AT_MILLIS, 0L)
         }
-        val midnightAtElapsedMillis = if (isTest) 0L else
+        val targetAtElapsedMillis = if (isTest) 0L else
             intent.getLongExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, 0L)
-        startPlayback(uri, playAtElapsedMillis, midnightAtElapsedMillis)
+
+        startPlayback(uri, playAtElapsedMillis, targetAtElapsedMillis)
         return START_NOT_STICKY
     }
 
-    private fun startPlayback(uri: Uri, playAtElapsedMillis: Long, midnightAtElapsedMillis: Long) {
+    private fun startPlayback(uri: Uri, playAtElapsedMillis: Long, targetAtElapsedMillis: Long) {
         releasePlayer()
         try {
             val powerManager = getSystemService(PowerManager::class.java)
@@ -57,52 +60,67 @@ class MusicPlaybackService : Service() {
                 acquire(10 * 60 * 1000L)
             }
 
-            if (midnightAtElapsedMillis > 0L) {
-                val clearCountdownDelay = (midnightAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (targetAtElapsedMillis > 0L) {
+                val clearCountdownDelay = (targetAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 handler.postDelayed({
                     getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
                 }, clearCountdownDelay)
             }
 
-            player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                if (uri.scheme == "file") {
-                    setDataSource(uri.path ?: throw IllegalArgumentException("Пустой путь к аудиофайлу"))
-                } else {
-                    setDataSource(this@MusicPlaybackService, uri)
+            val mediaPlayer = MediaPlayer()
+            player = mediaPlayer
+            mediaPlayer.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+
+            if (uri.scheme == "file") {
+                val path = uri.path ?: throw IllegalArgumentException("Пустой путь к аудиофайлу")
+                FileInputStream(path).use { input ->
+                    mediaPlayer.setDataSource(input.fd)
                 }
-                setOnPreparedListener { mediaPlayer ->
-                    val delay = (playAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-                    handler.postDelayed({
-                        if (player === mediaPlayer) {
-                            try {
-                                mediaPlayer.start()
-                                getSystemService(NotificationManager::class.java)
-                                    .notify(NOTIFICATION_ID, buildNotification("Воспроизведение началось"))
-                            } catch (error: Exception) {
-                                showPlaybackError("Ошибка старта: " + (error.message ?: error.javaClass.simpleName))
-                                finishPlayback()
-                            }
-                        }
-                    }, delay)
-                }
-                setOnCompletionListener { finishPlayback() }
-                setOnErrorListener { _, what, extra ->
-                    Log.e(TAG, "Playback error: $what / $extra")
-                    showPlaybackError("MediaPlayer: $what / $extra")
-                    finishPlayback()
-                    true
-                }
-                prepareAsync()
+            } else {
+                mediaPlayer.setDataSource(this@MusicPlaybackService, uri)
             }
+
+            mediaPlayer.setOnPreparedListener { preparedPlayer ->
+                val delay = (playAtElapsedMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                Log.i(TAG, "Audio prepared; scheduled start delay=" + delay + "ms")
+                getSystemService(NotificationManager::class.java)
+                    .notify(NOTIFICATION_ID, buildNotification("Аудио готово · ожидаю время старта"))
+                val startAction = Runnable {
+                    if (player === preparedPlayer) {
+                        try {
+                            preparedPlayer.start()
+                            Log.i(TAG, "Scheduled audio playback started")
+                            getSystemService(NotificationManager::class.java)
+                                .notify(NOTIFICATION_ID, buildNotification("Воспроизведение началось"))
+                        } catch (error: Exception) {
+                            Log.e(TAG, "MediaPlayer.start failed", error)
+                            showPlaybackError("Не удалось начать звук: " + (error.message ?: error.javaClass.simpleName))
+                            finishPlayback()
+                        }
+                    }
+                }
+                if (delay == 0L) startAction.run() else handler.postDelayed(startAction, delay)
+            }
+
+            mediaPlayer.setOnCompletionListener {
+                Log.i(TAG, "Audio playback completed")
+                finishPlayback()
+            }
+            mediaPlayer.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "MediaPlayer error: " + what + " / " + extra)
+                showPlaybackError("MediaPlayer: " + what + " / " + extra)
+                finishPlayback()
+                true
+            }
+            mediaPlayer.prepareAsync()
         } catch (error: Exception) {
-            Log.e(TAG, "Unable to play selected audio", error)
-            showPlaybackError(error.message ?: error.javaClass.simpleName)
+            Log.e(TAG, "Unable to prepare selected audio", error)
+            showPlaybackError("Не удалось подготовить аудио: " + (error.message ?: error.javaClass.simpleName))
             finishPlayback()
         }
     }
@@ -111,10 +129,10 @@ class MusicPlaybackService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Новогоднее воспроизведение",
+                "Воспроизведение музыки",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Показывает, что новогодний трек воспроизводится"
+                description = "Статус подготовки и воспроизведения аудио"
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
@@ -131,14 +149,14 @@ class MusicPlaybackService : Service() {
         }
         val notification = Notification.Builder(this, ERROR_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_error)
-            .setContentTitle("Fintiflushka: не удалось воспроизвести аудио")
+            .setContentTitle("Fintiflushka: ошибка воспроизведения")
             .setContentText(message.take(120))
             .setAutoCancel(true)
             .build()
         getSystemService(NotificationManager::class.java).notify(ERROR_NOTIFICATION_ID, notification)
     }
 
-    private fun buildNotification(status: String = "Heaven Pierce Her · подготовка аудио"): Notification {
+    private fun buildNotification(status: String): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             1,
@@ -151,8 +169,7 @@ class MusicPlaybackService : Service() {
             Intent(this, MusicPlaybackService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val builder = Notification.Builder(this, CHANNEL_ID)
-        return builder
+        return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("The World Looks Red")
             .setContentText(status)
@@ -164,7 +181,6 @@ class MusicPlaybackService : Service() {
 
     private fun finishPlayback() {
         releasePlayer()
-        getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

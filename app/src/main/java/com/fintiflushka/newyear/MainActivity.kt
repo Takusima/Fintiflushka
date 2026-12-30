@@ -6,19 +6,25 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -30,18 +36,37 @@ import java.util.Locale
 class MainActivity : Activity() {
     private var selectedUri: Uri? = null
     private var selectedTrackName: String? = null
+    private var trackDurationMillis = 0L
+    private var cueMillis = DEFAULT_CUE_MILLIS
+    private var targetHour = 0
+    private var targetMinute = 0
+
     private lateinit var trackText: TextView
     private lateinit var statusText: TextView
+    private lateinit var cueValueText: TextView
+    private lateinit var cueInput: EditText
+    private lateinit var cueSeekBar: SeekBar
+    private lateinit var targetTimeButton: Button
+    private lateinit var planText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.rgb(16, 13, 22)
         window.navigationBarColor = Color.rgb(16, 13, 22)
 
-        selectedUri = getPreferences(MODE_PRIVATE).getString(KEY_TRACK_URI, null)?.let(Uri::parse)
-        selectedTrackName = getPreferences(MODE_PRIVATE).getString(KEY_TRACK_NAME, null)
+        val prefs = getPreferences(MODE_PRIVATE)
+        selectedUri = prefs.getString(KEY_TRACK_URI, null)?.let(Uri::parse)
+        selectedTrackName = prefs.getString(KEY_TRACK_NAME, null)
+        cueMillis = prefs.getLong(KEY_CUE_MILLIS, DEFAULT_CUE_MILLIS)
+        targetHour = prefs.getInt(KEY_TARGET_HOUR, 0)
+        targetMinute = prefs.getInt(KEY_TARGET_MINUTE, 0)
+
         buildScreen()
+        restoreTrackMetadata()
         updateTrackLabel()
+        updateTargetTimeButton()
+        updateCueControls()
+        refreshPlanPreview()
         requestNotificationPermission()
     }
 
@@ -62,23 +87,70 @@ class MainActivity : Activity() {
         content.addView(text("Midnight\nSync", 38, 0xFFF4EFFB.toInt(), true).apply {
             setPadding(0, dp(12), 0, dp(8))
         })
-        content.addView(text("Один трек. Один момент. Ровно в полночь.", 15, 0xFFB8AFC4.toInt(), false))
+        content.addView(text("Настрой точку в песне и момент, когда она должна прозвучать.", 15, 0xFFB8AFC4.toInt(), false))
 
         val eventCard = card()
-        eventCard.addView(text("НОВОГОДНЯЯ НОЧЬ", 11, 0xFFB58CFF.toInt(), true))
-        eventCard.addView(text("01 января 2027 · 00:00:00", 21, 0xFFF4EFFB.toInt(), true).apply {
-            setPadding(0, dp(9), 0, dp(5))
-        })
-        eventCard.addView(text("Точка в треке: 03:30  •  Старт: 23:56:30", 13, 0xFFB8AFC4.toInt(), false))
+        eventCard.addView(text("ЦЕЛЕВОЙ МОМЕНТ", 11, 0xFFB58CFF.toInt(), true))
+        targetTimeButton = actionButton("01.01.2027 · 00:00:00", primary = false) {
+            chooseTargetTime()
+        }
+        eventCard.addView(targetTimeButton, blockParams(top = 8))
+        planText = text("", 13, 0xFFB8AFC4.toInt(), false).apply {
+            setPadding(0, dp(10), 0, 0)
+        }
+        eventCard.addView(planText)
         content.addView(eventCard, blockParams(top = 22))
 
         val trackCard = card()
-        trackCard.addView(text("ТРЕК", 11, 0xFFB58CFF.toInt(), true))
+        trackCard.addView(text("АУДИОФАЙЛ", 11, 0xFFB58CFF.toInt(), true))
         trackText = text("Аудиофайл ещё не выбран", 16, 0xFFF4EFFB.toInt(), true).apply {
-            setPadding(0, dp(9), 0, dp(14))
+            setPadding(0, dp(9), 0, dp(12))
         }
         trackCard.addView(trackText)
         trackCard.addView(actionButton("Выбрать аудиофайл", primary = false) { chooseTrack() })
+
+        trackCard.addView(dividerLine(), blockParams(top = 16))
+        trackCard.addView(text("ТОЧКА В ТРЕКЕ", 11, 0xFFB58CFF.toInt(), true).apply {
+            setPadding(0, dp(14), 0, 0)
+        })
+        cueValueText = text("00:03:30.000", 25, 0xFFF4EFFB.toInt(), true).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        trackCard.addView(cueValueText)
+        cueSeekBar = SeekBar(this).apply {
+            max = 1
+            progress = 0
+            isEnabled = false
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        cueMillis = progress.toLong()
+                        cueInput.setText(formatCue(cueMillis))
+                        updateCueValue()
+                        refreshPlanPreview()
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    saveCue()
+                }
+            })
+        }
+        trackCard.addView(cueSeekBar, blockParams(top = 2))
+        trackCard.addView(text("Тяни ползунок или введи точное значение ниже.", 12, 0xFF8F879A.toInt(), false))
+        cueInput = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = "мм:сс.мс  например 03:30.250"
+            setTextColor(0xFFF4EFFB.toInt())
+            setHintTextColor(0xFF8F879A.toInt())
+            textSize = 16f
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            background = rounded(0xFF342A43.toInt(), dp(12))
+        }
+        trackCard.addView(cueInput, blockParams(top = 8))
+        trackCard.addView(actionButton("Применить точку", primary = false) { applyCueInput() }, blockParams(top = 8))
         trackCard.addView(actionButton("Проверить воспроизведение", primary = false) { testPlayback() }, blockParams(top = 8))
         content.addView(trackCard, blockParams(top = 14))
 
@@ -94,7 +166,7 @@ class MainActivity : Activity() {
         content.addView(statusCard, blockParams(top = 18))
 
         content.addView(text(
-            "Важно: выбери именно скачанный аудиофайл песни. Стриминговыми плейлистами Spotify / YouTube Music приложение не управляет. Для надёжности оставь телефон включённым, проверь громкость и не используй Bluetooth.",
+            "Для таймера песня копируется в память приложения. Оставь телефон включённым, не включай для Fintiflushka жёсткое ограничение фоновой работы и проверь громкость. Bluetooth может добавить задержку звука.",
             12, 0xFF8F879A.toInt(), false
         ).apply { setPadding(dp(2), dp(20), dp(2), 0) })
 
@@ -105,6 +177,14 @@ class MainActivity : Activity() {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(17), dp(17), dp(17), dp(17))
         background = rounded(0xFF201A2B.toInt(), dp(18))
+    }
+
+    private fun dividerLine(): android.view.View = android.view.View(this).apply {
+        setBackgroundColor(0xFF3B304A.toInt())
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(1)
+        )
     }
 
     private fun text(value: String, size: Int, color: Int, bold: Boolean): TextView = TextView(this).apply {
@@ -122,7 +202,7 @@ class MainActivity : Activity() {
         setTypeface(typeface, Typeface.BOLD)
         setTextColor(if (primary) 0xFF17111F.toInt() else 0xFFF4EFFB.toInt())
         background = rounded(if (primary) 0xFFB58CFF.toInt() else 0xFF342A43.toInt(), dp(14))
-        minHeight = dp(54)
+        minHeight = dp(52)
         minWidth = 0
         stateListAnimator = null
         setPadding(dp(14), dp(8), dp(14), dp(8))
@@ -150,25 +230,33 @@ class MainActivity : Activity() {
         startActivityForResult(picker, REQUEST_PICK_TRACK)
     }
 
-    @Deprecated("Uses the system document picker for a persistable audio URI")
+    @Deprecated("Uses the system document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_PICK_TRACK && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            selectedTrackName = readTrackName(uri)
-            try {
-                val localFile = copyAudioToInternal(uri)
-                selectedUri = Uri.fromFile(localFile)
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString(KEY_TRACK_URI, selectedUri.toString())
-                    .putString(KEY_TRACK_NAME, selectedTrackName)
-                    .apply()
-                updateTrackLabel()
-                statusText.text = "Файл скопирован во внутреннюю память приложения. Нажми «Проверить воспроизведение»."
-            } catch (error: Exception) {
-                statusText.text = "Не удалось прочитать файл: " + (error.message ?: error.javaClass.simpleName)
-                Toast.makeText(this, "Не удалось открыть аудиофайл", Toast.LENGTH_LONG).show()
+        if (requestCode != REQUEST_PICK_TRACK || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        selectedTrackName = readTrackName(uri)
+        try {
+            val file = copyAudioToInternal(uri)
+            selectedUri = Uri.fromFile(file)
+            getPreferences(MODE_PRIVATE).edit()
+                .putString(KEY_TRACK_URI, selectedUri.toString())
+                .putString(KEY_TRACK_NAME, selectedTrackName)
+                .apply()
+            trackDurationMillis = readTrackDuration(file)
+            cueMillis = if (trackDurationMillis > 0L) {
+                minOf(DEFAULT_CUE_MILLIS, trackDurationMillis)
+            } else {
+                DEFAULT_CUE_MILLIS
             }
+            saveCue()
+            updateTrackLabel()
+            updateCueControls()
+            refreshPlanPreview()
+            statusText.text = "Файл подготовлен. Нажми «Проверить воспроизведение» перед установкой таймера."
+        } catch (error: Exception) {
+            statusText.text = "Не удалось скопировать аудио: " + (error.message ?: error.javaClass.simpleName)
+            Toast.makeText(this, "Не удалось открыть аудиофайл", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -189,7 +277,7 @@ class MainActivity : Activity() {
         val temporary = File(filesDir, "selected_track.tmp")
         val destination = File(filesDir, "selected_track.audio")
         val input = contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("Поставщик файлов не открыл поток чтения")
+            ?: throw IllegalStateException("Android не открыл поток чтения")
         input.use { source ->
             FileOutputStream(temporary).use { target -> source.copyTo(target) }
         }
@@ -208,6 +296,30 @@ class MainActivity : Activity() {
         return destination
     }
 
+    private fun readTrackDuration(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun restoreTrackMetadata() {
+        val uri = selectedUri ?: return
+        val file = uri.path?.let(::File)
+        if (uri.scheme != "file" || file == null || !file.isFile || file.length() == 0L) {
+            statusText.text = "Сохранённый аудиофайл не найден. Выбери его заново."
+            selectedUri = null
+            return
+        }
+        trackDurationMillis = readTrackDuration(file)
+        if (trackDurationMillis > 0L) cueMillis = cueMillis.coerceIn(0L, trackDurationMillis)
+    }
+
     private fun ensureLocalTrack(): File? {
         val uri = selectedUri ?: return null
         if (uri.scheme == "file") {
@@ -216,9 +328,7 @@ class MainActivity : Activity() {
         return try {
             val file = copyAudioToInternal(uri)
             selectedUri = Uri.fromFile(file)
-            getPreferences(MODE_PRIVATE).edit()
-                .putString(KEY_TRACK_URI, selectedUri.toString())
-                .apply()
+            getPreferences(MODE_PRIVATE).edit().putString(KEY_TRACK_URI, selectedUri.toString()).apply()
             file
         } catch (error: Exception) {
             statusText.text = "Нет доступа к аудио: " + (error.message ?: error.javaClass.simpleName)
@@ -227,18 +337,130 @@ class MainActivity : Activity() {
     }
 
     private fun updateTrackLabel() {
-        val uri = selectedUri
-        trackText.text = if (uri == null) {
+        trackText.text = if (selectedUri == null) {
             "Аудиофайл ещё не выбран"
         } else {
-            selectedTrackName ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Локальный аудиофайл"
+            val durationText = if (trackDurationMillis > 0L) " · " + formatCue(trackDurationMillis) else ""
+            (selectedTrackName ?: "Локальный аудиофайл") + durationText
         }
+    }
+
+    private fun updateCueControls() {
+        val max = trackDurationMillis.coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        cueSeekBar.max = max
+        cueSeekBar.isEnabled = trackDurationMillis > 0L
+        cueMillis = cueMillis.coerceAtLeast(0L)
+        if (trackDurationMillis > 0L) cueMillis = cueMillis.coerceAtMost(trackDurationMillis)
+        cueSeekBar.progress = cueMillis.coerceAtMost(max.toLong()).toInt()
+        cueInput.setText(formatCue(cueMillis))
+        updateCueValue()
+    }
+
+    private fun updateCueValue() {
+        cueValueText.text = if (trackDurationMillis > 0L) {
+            formatCue(cueMillis) + "  /  " + formatCue(trackDurationMillis)
+        } else {
+            formatCue(cueMillis)
+        }
+    }
+
+    private fun applyCueInput() {
+        val parsed = parseCue(cueInput.text.toString())
+        if (parsed == null) {
+            statusText.text = "Введи время как 03:30.250 или 00:03:30.250."
+            return
+        }
+        if (trackDurationMillis > 0L && parsed > trackDurationMillis) {
+            statusText.text = "Эта точка дальше конца аудиофайла (" + formatCue(trackDurationMillis) + ")."
+            return
+        }
+        cueMillis = parsed
+        cueSeekBar.progress = cueMillis.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        saveCue()
+        updateCueValue()
+        cueInput.setText(formatCue(cueMillis))
+        refreshPlanPreview()
+        statusText.text = "Точка в треке установлена: " + formatCue(cueMillis) + "."
+    }
+
+    private fun parseCue(value: String): Long? {
+        val parts = value.trim().split(":")
+        if (parts.size !in 2..3) return null
+        val secondsParts = parts.last().split(".", limit = 2)
+        val seconds = secondsParts[0].toIntOrNull() ?: return null
+        val fractionText = secondsParts.getOrNull(1) ?: "0"
+        if (fractionText.isEmpty() || fractionText.length > 3 || !fractionText.all(Char::isDigit)) return null
+        val millis = fractionText.padEnd(3, '0').toIntOrNull() ?: return null
+        if (seconds !in 0..59) return null
+
+        val minutes = parts[parts.size - 2].toIntOrNull() ?: return null
+        val hours = if (parts.size == 3) parts[0].toIntOrNull() ?: return null else 0
+        if (minutes !in 0..59 || hours < 0) return null
+        return hours * 3_600_000L + minutes * 60_000L + seconds * 1_000L + millis
+    }
+
+    private fun formatCue(value: Long): String {
+        val total = value.coerceAtLeast(0L)
+        val hours = total / 3_600_000L
+        val minutes = (total / 60_000L) % 60L
+        val seconds = (total / 1_000L) % 60L
+        val millis = total % 1_000L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%02d:%02d:%02d.%03d", hours, minutes, seconds, millis)
+        } else {
+            String.format(Locale.US, "%02d:%02d.%03d", total / 60_000L, seconds, millis)
+        }
+    }
+
+    private fun saveCue() {
+        getPreferences(MODE_PRIVATE).edit().putLong(KEY_CUE_MILLIS, cueMillis).apply()
+    }
+
+    private fun chooseTargetTime() {
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                targetHour = hour
+                targetMinute = minute
+                getPreferences(MODE_PRIVATE).edit()
+                    .putInt(KEY_TARGET_HOUR, targetHour)
+                    .putInt(KEY_TARGET_MINUTE, targetMinute)
+                    .apply()
+                updateTargetTimeButton()
+                refreshPlanPreview()
+            },
+            targetHour,
+            targetMinute,
+            true
+        ).show()
+    }
+
+    private fun targetCalendar(): Calendar = Calendar.getInstance().apply {
+        set(2027, Calendar.JANUARY, 1, targetHour, targetMinute, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+
+    private fun updateTargetTimeButton() {
+        targetTimeButton.text = String.format(
+            Locale.getDefault(),
+            "01.01.2027 · %02d:%02d:00  (изменить)",
+            targetHour,
+            targetMinute
+        )
+    }
+
+    private fun refreshPlanPreview() {
+        val targetMillis = targetCalendar().timeInMillis
+        val playAtMillis = targetMillis - cueMillis
+        val clockFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+        planText.text = "Точка в песне: " + formatCue(cueMillis) +
+            "\nНачало воспроизведения: " + clockFormat.format(java.util.Date(playAtMillis))
     }
 
     private fun testPlayback() {
         val file = ensureLocalTrack()
         if (file == null) {
-            Toast.makeText(this, "Сначала выбери доступный аудиофайл", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Сначала выбери аудиофайл", Toast.LENGTH_LONG).show()
             return
         }
         val testIntent = Intent(this, MusicPlaybackService::class.java).apply {
@@ -258,66 +480,72 @@ class MainActivity : Activity() {
     private fun scheduleAlarm() {
         val file = ensureLocalTrack()
         if (file == null) {
-            Toast.makeText(this, "Сначала выбери доступный аудиофайл", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Сначала выбери аудиофайл", Toast.LENGTH_LONG).show()
             return
         }
-        val uri = Uri.fromFile(file)
+        val duration = readTrackDuration(file)
+        if (duration > 0L) trackDurationMillis = duration
+        if (trackDurationMillis > 0L && cueMillis > trackDurationMillis) {
+            statusText.text = "Точка в треке позже конца файла. Передвинь ползунок."
+            return
+        }
 
         val alarmManager = getSystemService(AlarmManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
-            statusText.text = "Разреши приложению точные будильники в настройках, вернись сюда и нажми кнопку ещё раз."
+            statusText.text = "Разреши точные будильники в настройках Android и вернись сюда."
             startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
                 data = Uri.parse("package:$packageName")
             })
             return
         }
 
-        val midnight = Calendar.getInstance().apply {
-            set(2027, Calendar.JANUARY, 1, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val playAt = midnight.timeInMillis - TRACK_CUE_MILLIS
+        val targetAt = targetCalendar().timeInMillis
+        val playAt = targetAt - cueMillis
         val nowWall = System.currentTimeMillis()
         if (playAt <= nowWall) {
-            statusText.text = "Время запуска 31.12.2026 уже прошло на этом устройстве."
+            val fmt = SimpleDateFormat("dd.MM HH:mm:ss", Locale.getDefault())
+            statusText.text = "Расчётное начало " + fmt.format(java.util.Date(playAt)) + " уже прошло."
             return
         }
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val playAtElapsed = nowElapsed + (playAt - nowWall)
-        val midnightAtElapsed = nowElapsed + (midnight.timeInMillis - nowWall)
-        val prepareAt = playAt - PREPARE_LEAD_MILLIS
+        val targetAtElapsed = nowElapsed + (targetAt - nowWall)
+        val prepareAt = (playAt - PREPARE_LEAD_MILLIS).coerceAtLeast(nowWall + 500L)
 
-        val alarmIntent = Intent(this, MusicAlarmReceiver::class.java).apply {
-            action = ACTION_PLAY_AT_MIDNIGHT_CUE
-            putExtra(EXTRA_TRACK_URI, uri.toString())
+        val serviceIntent = Intent(this, MusicPlaybackService::class.java).apply {
+            action = MusicPlaybackService.ACTION_PLAY
+            data = Uri.parse(SCHEDULED_PENDING_INTENT_URI)
+            putExtra(EXTRA_TRACK_URI, Uri.fromFile(file).toString())
             putExtra(EXTRA_PLAY_AT_MILLIS, playAtElapsed)
-            putExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, midnightAtElapsed)
+            putExtra(EXTRA_MIDNIGHT_ELAPSED_MILLIS, targetAtElapsed)
         }
-        val pending = PendingIntent.getBroadcast(
+        val pending = PendingIntent.getForegroundService(
             this,
             ALARM_REQUEST_CODE,
-            alarmIntent,
+            serviceIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // RTC_WAKEUP is retained for the alarm trigger; the service uses elapsed realtime
-        // for the actual MediaPlayer start after it has loaded the local audio file.
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
-        showCountdownNotification(midnightAtElapsed)
-
-        val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss z", Locale.getDefault())
-        statusText.text = "Установлено. Подготовка: " + formatter.format(prepareAt) +
-            "\nСтарт музыки: " + formatter.format(playAt) +
-            "\nОтсчёт до 00:00 отображается в уведомлении."
-        Toast.makeText(this, "Таймер установлен", Toast.LENGTH_LONG).show()
+        try {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prepareAt, pending)
+            showCountdownNotification(targetAt)
+            val formatter = SimpleDateFormat("dd.MM.yyyy 'в' HH:mm:ss", Locale.getDefault())
+            statusText.text = "Таймер установлен.\nПодготовка плеера: " + formatter.format(java.util.Date(prepareAt)) +
+                "\nСтарт файла: " + formatter.format(java.util.Date(playAt)) +
+                "\nЦелевой момент: " + formatter.format(java.util.Date(targetAt)) +
+                "\nВ треке: " + formatCue(cueMillis) + "."
+            Toast.makeText(this, "Таймер установлен", Toast.LENGTH_LONG).show()
+        } catch (error: SecurityException) {
+            statusText.text = "Android отклонил точный таймер: " + (error.message ?: "нет разрешения")
+        }
     }
 
-    private fun showCountdownNotification(midnightElapsedMillis: Long) {
+    private fun showCountdownNotification(targetMillis: Long) {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            statusText.text = "Таймер установлен, но для отображения обратного отсчёта разреши уведомления Fintiflushka."
+            statusText.text = "Таймер установлен, но для отсчёта разреши уведомления Fintiflushka."
             return
         }
 
@@ -325,10 +553,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 COUNTDOWN_CHANNEL_ID,
-                "Обратный отсчёт до полуночи",
+                "Обратный отсчёт",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Показывает время до музыкального момента в полночь"
+                description = "Время до выбранного момента в аудиотреке"
             }
             manager.createNotificationChannel(channel)
         }
@@ -341,9 +569,9 @@ class MainActivity : Activity() {
         )
         val notification = Notification.Builder(this, COUNTDOWN_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("До новогоднего момента")
-            .setContentText("The World Looks Red · точка 03:30")
-            .setWhen(midnightElapsedMillis)
+            .setContentTitle("До выбранного момента")
+            .setContentText("The World Looks Red · точка " + formatCue(cueMillis))
+            .setWhen(targetMillis)
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .setShowWhen(true)
@@ -358,19 +586,35 @@ class MainActivity : Activity() {
     }
 
     private fun cancelAlarm() {
-        val alarmIntent = Intent(this, MusicAlarmReceiver::class.java).apply {
-            action = ACTION_PLAY_AT_MIDNIGHT_CUE
+        val intent = Intent(this, MusicPlaybackService::class.java).apply {
+            action = MusicPlaybackService.ACTION_PLAY
+            data = Uri.parse(SCHEDULED_PENDING_INTENT_URI)
         }
-        val pending = PendingIntent.getBroadcast(
+        val pending = PendingIntent.getForegroundService(
             this,
             ALARM_REQUEST_CODE,
-            alarmIntent,
+            intent,
             PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         )
         if (pending != null) {
             getSystemService(AlarmManager::class.java).cancel(pending)
             pending.cancel()
         }
+
+        val oldReceiverIntent = Intent(this, MusicAlarmReceiver::class.java).apply {
+            action = ACTION_PLAY_AT_MIDNIGHT_CUE
+        }
+        val oldPending = PendingIntent.getBroadcast(
+            this,
+            ALARM_REQUEST_CODE,
+            oldReceiverIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (oldPending != null) {
+            getSystemService(AlarmManager::class.java).cancel(oldPending)
+            oldPending.cancel()
+        }
+
         getSystemService(NotificationManager::class.java).cancel(COUNTDOWN_NOTIFICATION_ID)
         statusText.text = "Таймер отменён"
         Toast.makeText(this, "Таймер отменён", Toast.LENGTH_SHORT).show()
@@ -389,14 +633,18 @@ class MainActivity : Activity() {
         private const val REQUEST_NOTIFICATIONS = 101
         private const val KEY_TRACK_URI = "selected_track_uri"
         private const val KEY_TRACK_NAME = "selected_track_name"
+        private const val KEY_CUE_MILLIS = "selected_cue_millis"
+        private const val KEY_TARGET_HOUR = "target_hour"
+        private const val KEY_TARGET_MINUTE = "target_minute"
         private const val ALARM_REQUEST_CODE = 2027
-        private const val TRACK_CUE_MILLIS = 210_000L
+        private const val DEFAULT_CUE_MILLIS = 210_000L
         private const val PREPARE_LEAD_MILLIS = 30_000L
-        private const val ACTION_PLAY_AT_MIDNIGHT_CUE = "com.fintiflushka.newyear.PLAY_TRACK"
         private const val EXTRA_TRACK_URI = "track_uri"
         private const val EXTRA_PLAY_AT_MILLIS = "play_at_millis"
         private const val EXTRA_MIDNIGHT_ELAPSED_MILLIS = "midnight_elapsed_millis"
         private const val COUNTDOWN_CHANNEL_ID = "new_year_countdown"
         private const val COUNTDOWN_NOTIFICATION_ID = 334
+        private const val SCHEDULED_PENDING_INTENT_URI = "fintiflushka://scheduled-playback"
+        private const val ACTION_PLAY_AT_MIDNIGHT_CUE = "com.fintiflushka.newyear.PLAY_TRACK"
     }
 }
