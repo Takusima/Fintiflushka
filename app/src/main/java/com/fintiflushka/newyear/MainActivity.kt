@@ -6,7 +6,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.TimePickerDialog
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.NumberPicker
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -40,6 +41,7 @@ class MainActivity : Activity() {
     private var cueMillis = DEFAULT_CUE_MILLIS
     private var targetHour = 0
     private var targetMinute = 0
+    private var targetSecond = 0
 
     private lateinit var trackText: TextView
     private lateinit var statusText: TextView
@@ -60,6 +62,7 @@ class MainActivity : Activity() {
         cueMillis = prefs.getLong(KEY_CUE_MILLIS, DEFAULT_CUE_MILLIS)
         targetHour = prefs.getInt(KEY_TARGET_HOUR, 0)
         targetMinute = prefs.getInt(KEY_TARGET_MINUTE, 0)
+        targetSecond = prefs.getInt(KEY_TARGET_SECOND, 0)
 
         buildScreen()
         restoreTrackMetadata()
@@ -138,7 +141,7 @@ class MainActivity : Activity() {
             })
         }
         trackCard.addView(cueSeekBar, blockParams(top = 2))
-        trackCard.addView(text("Тяни ползунок или введи точное значение ниже.", 12, 0xFF8F879A.toInt(), false))
+        trackCard.addView(text("По умолчанию выбрана последняя миллисекунда файла. Перемести ползунок на нужный музыкальный момент или введи его вручную.", 12, 0xFF8F879A.toInt(), false))
         cueInput = EditText(this).apply {
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT
@@ -244,11 +247,7 @@ class MainActivity : Activity() {
                 .putString(KEY_TRACK_NAME, selectedTrackName)
                 .apply()
             trackDurationMillis = readTrackDuration(file)
-            cueMillis = if (trackDurationMillis > 0L) {
-                minOf(DEFAULT_CUE_MILLIS, trackDurationMillis)
-            } else {
-                DEFAULT_CUE_MILLIS
-            }
+            cueMillis = if (trackDurationMillis > 0L) trackDurationMillis else DEFAULT_CUE_MILLIS
             saveCue()
             updateTrackLabel()
             updateCueControls()
@@ -317,7 +316,14 @@ class MainActivity : Activity() {
             return
         }
         trackDurationMillis = readTrackDuration(file)
-        if (trackDurationMillis > 0L) cueMillis = cueMillis.coerceIn(0L, trackDurationMillis)
+        if (trackDurationMillis > 0L) {
+            cueMillis = if (getPreferences(MODE_PRIVATE).contains(KEY_CUE_MILLIS)) {
+                cueMillis.coerceIn(0L, trackDurationMillis)
+            } else {
+                trackDurationMillis
+            }
+            saveCue()
+        }
     }
 
     private fun ensureLocalTrack(): File? {
@@ -417,35 +423,82 @@ class MainActivity : Activity() {
     }
 
     private fun chooseTargetTime() {
-        TimePickerDialog(
-            this,
-            { _, hour, minute ->
-                targetHour = hour
-                targetMinute = minute
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(4))
+        }
+        val pickers = listOf(
+            NumberPicker(this).apply {
+                minValue = 0
+                maxValue = 23
+                value = targetHour
+                setFormatter { String.format(Locale.US, "%02d", it) }
+                wrapSelectorWheel = true
+                contentDescription = "Часы"
+            },
+            NumberPicker(this).apply {
+                minValue = 0
+                maxValue = 59
+                value = targetMinute
+                setFormatter { String.format(Locale.US, "%02d", it) }
+                wrapSelectorWheel = true
+                contentDescription = "Минуты"
+            },
+            NumberPicker(this).apply {
+                minValue = 0
+                maxValue = 59
+                value = targetSecond
+                setFormatter { String.format(Locale.US, "%02d", it) }
+                wrapSelectorWheel = true
+                contentDescription = "Секунды"
+            }
+        )
+        val labels = listOf("ЧАСЫ", "МИНУТЫ", "СЕКУНДЫ")
+        pickers.forEachIndexed { index, picker ->
+            val column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            column.addView(text(labels[index], 10, 0xFF8F879A.toInt(), true))
+            column.addView(picker, LinearLayout.LayoutParams(
+                dp(84),
+                dp(132)
+            ))
+            fields.addView(column, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Целевое время · 01.01.2027")
+            .setView(fields)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Применить") { _, _ ->
+                targetHour = pickers[0].value
+                targetMinute = pickers[1].value
+                targetSecond = pickers[2].value
                 getPreferences(MODE_PRIVATE).edit()
                     .putInt(KEY_TARGET_HOUR, targetHour)
                     .putInt(KEY_TARGET_MINUTE, targetMinute)
+                    .putInt(KEY_TARGET_SECOND, targetSecond)
                     .apply()
                 updateTargetTimeButton()
                 refreshPlanPreview()
-            },
-            targetHour,
-            targetMinute,
-            true
-        ).show()
+            }
+            .show()
     }
 
     private fun targetCalendar(): Calendar = Calendar.getInstance().apply {
-        set(2027, Calendar.JANUARY, 1, targetHour, targetMinute, 0)
+        set(2027, Calendar.JANUARY, 1, targetHour, targetMinute, targetSecond)
         set(Calendar.MILLISECOND, 0)
     }
 
     private fun updateTargetTimeButton() {
         targetTimeButton.text = String.format(
             Locale.getDefault(),
-            "01.01.2027 · %02d:%02d:00  (изменить)",
+            "01.01.2027 · %02d:%02d:%02d  (изменить)",
             targetHour,
-            targetMinute
+            targetMinute,
+            targetSecond
         )
     }
 
@@ -641,6 +694,7 @@ class MainActivity : Activity() {
         private const val KEY_CUE_MILLIS = "selected_cue_millis"
         private const val KEY_TARGET_HOUR = "target_hour"
         private const val KEY_TARGET_MINUTE = "target_minute"
+        private const val KEY_TARGET_SECOND = "target_second"
         private const val ALARM_REQUEST_CODE = 2027
         private const val DEFAULT_CUE_MILLIS = 210_000L
         private const val PREPARE_LEAD_MILLIS = 30_000L
