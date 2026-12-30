@@ -155,12 +155,6 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_PICK_TRACK && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            try {
-                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                Toast.makeText(this, "Не удалось сохранить доступ к файлу", Toast.LENGTH_LONG).show()
-                return
-            }
             selectedTrackName = readTrackName(uri)
             try {
                 val localFile = copyAudioToInternal(uri)
